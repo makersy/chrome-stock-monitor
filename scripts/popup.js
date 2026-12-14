@@ -1,4 +1,5 @@
 import { MARKET_META, MARKETS, MARKET_INDICES, STORAGE_KEYS } from "./config.js";
+import { getMarketSession, formatAge } from "./market-session.js";
 import { initI18n, t, getLang, setLang } from "./i18n.js";
 import { searchMarketSuggestions, shouldUseRemoteSearch } from "./data/search-provider.js";
 import {
@@ -513,6 +514,7 @@ function renderControlRow() {
     <section class="control-row">
       ${renderMarketTabs()}
       ${renderIndexInfo(uiState.activeMarket)}
+      <span class="feed-status" data-feed-status="1" data-state="idle" style="display:none"></span>
       <button
         type="button"
         class="market-tab settings-btn"
@@ -797,6 +799,7 @@ function render() {
   `;
 
   restoreActiveMarketScroll();
+  patchFeedStatus();
 }
 
 function focusSearchInput(market, cursorPosition) {
@@ -956,6 +959,104 @@ function patchIndexInfo() {
   });
 }
 
+function compactAge(iso) {
+  const timestamp = iso ? Date.parse(iso) : NaN;
+  if (!Number.isFinite(timestamp)) {
+    return "";
+  }
+
+  const seconds = Math.max(0, Math.round((Date.now() - timestamp) / 1000));
+  if (seconds < 60) {
+    return `${seconds}s`;
+  }
+
+  const minutes = Math.round(seconds / 60);
+  if (minutes < 60) {
+    return `${minutes}m`;
+  }
+
+  const hours = Math.round(minutes / 60);
+  return hours < 24 ? `${hours}h` : `${Math.round(hours / 24)}d`;
+}
+
+function describeFeedStatus() {
+  const market = uiState.activeMarket;
+  const stocks = state.watchlist[market] || [];
+
+  if (!stocks.length) {
+    return { state: "idle", text: "", title: "" };
+  }
+
+  const session = getMarketSession(market);
+  const intervalSeconds = normalizeRefreshIntervalSeconds(
+    state.settings.refreshIntervalSeconds
+  );
+  const age = compactAge(state.meta.lastRefreshAt);
+  const fullAge = formatAge(state.meta.lastRefreshAt);
+  const last = state.meta.lastRefreshAt ? Date.parse(state.meta.lastRefreshAt) : 0;
+  const stale = !last || Date.now() - last > intervalSeconds * 1000 * 2 + 15000;
+
+  if (!session) {
+    return { state: "idle", text: "", title: "" };
+  }
+
+  // 盘前/盘后：免费接口拿不到成交价，价格不动是数据源限制，不是故障
+  if (session.state === "pre" || session.state === "post") {
+    return {
+      state: "extended",
+      text: session.label,
+      title: `${session.label}时段，当前数据源（腾讯/东财免费接口）不提供成交价，显示的是最近一次成交价。`
+    };
+  }
+
+  if (session.state === "closed") {
+    return {
+      state: "closed",
+      text: "休市",
+      title: fullAge ? `休市，最后更新于 ${fullAge}` : "休市"
+    };
+  }
+
+  if (stale) {
+    return {
+      state: "stale",
+      text: `过期 ${age}`.trim(),
+      title: `行情已经 ${fullAge} 未更新，正在自动重试。检查浏览器是否在运行、本机是否休眠。`
+    };
+  }
+
+  return {
+    state: "ok",
+    text: `${session.label} ${age}`.trim(),
+    title: `盘中，最后更新于 ${fullAge || "刚刚"}`
+  };
+}
+
+let lastAutoKickAt = 0;
+
+function patchFeedStatus() {
+  if (!state) {
+    return;
+  }
+
+  const element = app.querySelector("[data-feed-status]");
+  if (!(element instanceof HTMLElement)) {
+    return;
+  }
+
+  const status = describeFeedStatus();
+  element.textContent = status.text;
+  element.dataset.state = status.state;
+  element.title = status.title || "";
+  element.style.display = status.text ? "" : "none";
+
+  // 盘中但数据过期 → 主动补一次，避免"看着不动"却没人去拉
+  if (status.state === "stale" && Date.now() - lastAutoKickAt > 20000) {
+    lastAutoKickAt = Date.now();
+    void sendMessage({ type: "REFRESH_QUOTES", reason: "popup-stale" }).catch(() => {});
+  }
+}
+
 function patchQuoteRelatedView() {
   if (!state || uiState.settingsOpen || isDragSortBusy()) {
     return;
@@ -965,6 +1066,7 @@ function patchQuoteRelatedView() {
   MARKETS.forEach((market) => patchMarketStatus(market));
   patchVisibleStockCards();
   patchIndexInfo();
+  patchFeedStatus();
 }
 
 function getAlertSignature(alerts = {}) {
@@ -1460,11 +1562,13 @@ async function boot() {
   restoreActiveMarketScroll();
 
   const hasItems = MARKETS.some((market) => (state.watchlist[market] || []).length > 0);
-  const shouldRefresh = hasItems && !state.meta.lastRefreshAt;
 
-  if (shouldRefresh) {
+  // 每次打开弹窗都先补一次，避免看到上次会话留下的旧价格
+  if (hasItems) {
     await manualRefresh("popup-boot");
   }
+
+  setInterval(patchFeedStatus, 1000);
 }
 
 void boot();

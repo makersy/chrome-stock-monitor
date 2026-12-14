@@ -15,6 +15,8 @@ const OFFSCREEN_REFRESH_REASONS = ["WORKERS"];
 const DEFAULT_REFRESH_INTERVAL_SECONDS = 30;
 const MIN_REFRESH_INTERVAL_SECONDS = 1;
 const MAX_REFRESH_INTERVAL_SECONDS = 30;
+const REFRESH_ALARM_NAME = "stock-refresh-watchdog";
+const REFRESH_ALARM_PERIOD_MINUTES = 0.5;
 
 let creatingOffscreenDocument = null;
 let refreshInFlight = null;
@@ -154,9 +156,64 @@ async function sendOffscreenConfig(enabled, intervalSeconds) {
   }
 }
 
+async function syncRefreshAlarm(shouldRun) {
+  if (!chrome.alarms) {
+    return;
+  }
+
+  if (!shouldRun) {
+    await chrome.alarms.clear(REFRESH_ALARM_NAME);
+    return;
+  }
+
+  const existing = await chrome.alarms.get(REFRESH_ALARM_NAME);
+  if (!existing) {
+    await chrome.alarms.create(REFRESH_ALARM_NAME, {
+      delayInMinutes: REFRESH_ALARM_PERIOD_MINUTES,
+      periodInMinutes: REFRESH_ALARM_PERIOD_MINUTES
+    });
+  }
+}
+
+function isRefreshStale(meta, intervalSeconds, toleranceMs = 0) {
+  const last = meta?.lastRefreshAt ? Date.parse(meta.lastRefreshAt) : 0;
+  if (!last) {
+    return true;
+  }
+
+  return Date.now() - last > intervalSeconds * 1000 * 2 + 15000 + toleranceMs;
+}
+
+// 定时器（offscreen）在浏览器休眠、系统睡眠、service worker 被回收后可能停摆，
+// alarms 是唯一能跨这些状态唤醒扩展的机制，用它兜底补数据并重建刷新器。
+async function watchdogTick() {
+  const state = await getStorageState();
+  const shouldRun = state.settings.autoRefresh && hasWatchlistItems(state.watchlist);
+  await syncRefreshAlarm(shouldRun);
+
+  if (!shouldRun) {
+    return;
+  }
+
+  try {
+    if (!(await hasOffscreenDocument())) {
+      await updateOffscreenInterval();
+    }
+  } catch (error) {
+    console.warn("Failed to repair offscreen refresher", error);
+  }
+
+  const intervalSeconds = normalizeRefreshIntervalSeconds(state.settings.refreshIntervalSeconds);
+  if (isRefreshStale(state.meta, intervalSeconds)) {
+    await refreshQuotes("watchdog").catch(() => {});
+  }
+}
+
 async function updateOffscreenInterval() {
   const state = await getStorageState();
   const shouldRun = state.settings.autoRefresh && hasWatchlistItems(state.watchlist);
+
+  await syncRefreshAlarm(shouldRun);
 
   if (!shouldRun) {
     await stopOffscreenRefresher();
@@ -346,3 +403,35 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
 
   return false;
 });
+
+if (chrome.alarms?.onAlarm) {
+  chrome.alarms.onAlarm.addListener((alarm) => {
+    if (alarm.name !== REFRESH_ALARM_NAME) {
+      return;
+    }
+    void watchdogTick();
+  });
+}
+
+// 从睡眠/最小化回来、或者用户切回 Chrome 时，如果数据已经过期就立刻补一次
+if (chrome.windows?.onFocusChanged) {
+  chrome.windows.onFocusChanged.addListener((windowId) => {
+    if (windowId === chrome.windows.WINDOW_ID_NONE) {
+      return;
+    }
+
+    void (async () => {
+      const state = await getStorageState();
+      if (!state.settings.autoRefresh || !hasWatchlistItems(state.watchlist)) {
+        return;
+      }
+
+      const intervalSeconds = normalizeRefreshIntervalSeconds(
+        state.settings.refreshIntervalSeconds
+      );
+      if (isRefreshStale(state.meta, intervalSeconds, -15000)) {
+        await refreshQuotes("focus").catch(() => {});
+      }
+    })();
+  });
+}

@@ -14,20 +14,26 @@ function decodeQuoteResponse(buffer) {
 }
 
 function extractTimestamp(fields) {
-  const raw = [...fields].reverse().find((value) => /^\d{8,14}$/.test(value));
+  // 腾讯接口对美股/港股把时间放在 "2026-12-14 10:07:19" 这样的字段里，
+  // 直接找日期字符串，避免把成交量/成交额这类长数字误当成时间。
+  const readable = fields.find((value) =>
+    /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/.test(String(value || "").trim())
+  );
 
-  if (!raw) {
-    return null;
+  if (readable) {
+    return readable.trim().replace(" ", "T");
   }
 
-  if (raw.length === 14) {
-    return `${raw.slice(0, 4)}-${raw.slice(4, 6)}-${raw.slice(6, 8)}T${raw.slice(
-      8,
-      10
-    )}:${raw.slice(10, 12)}:${raw.slice(12, 14)}`;
+  const compact = fields.find((value) => /^(19|20)\d{12}$/.test(value));
+
+  if (compact) {
+    return `${compact.slice(0, 4)}-${compact.slice(4, 6)}-${compact.slice(
+      6,
+      8
+    )}T${compact.slice(8, 10)}:${compact.slice(10, 12)}:${compact.slice(12, 14)}`;
   }
 
-  return raw;
+  return null;
 }
 
 function parseQuoteLine(line) {
