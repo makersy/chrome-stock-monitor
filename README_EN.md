@@ -4,7 +4,7 @@
 
 A lightweight Chrome extension for real-time A-share, HK, and US stock monitoring with custom alerts.
 
-No signup, no backend — install and go.
+No signup or backend for regular quotes. Connect Longbridge optionally for US extended hours.
 
 ## Features
 
@@ -41,7 +41,11 @@ git clone https://github.com/makersy/chrome-stock-monitor.git
 
 ## Data Sources
 
-Quote data comes from Tencent quote APIs and Eastmoney search APIs — all public and free. The extension does not collect or upload any user data.
+Regular quotes and search use public Tencent and Eastmoney interfaces. No account is required for regular quotes.
+
+**US extended hours (optional):** Select **Connect Longbridge** on the US tab or in Settings, then scan the QR code with your phone or open the official Longbridge page in your browser. A Longbridge account with US OpenAPI quote permissions is required. The extension does not ask for your password or trading permissions. Disconnect at any time in **Settings → Longbridge → Manage**.
+
+The latest reported premarket, after-hours, or overnight trade appears below the regular quote with its trade time in ET. Not all stocks trade outside regular hours, and extended-hours prices do not trigger change or target-price alerts.
 
 ## Screenshots
 
