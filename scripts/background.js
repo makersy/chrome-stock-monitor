@@ -1,6 +1,8 @@
 import { evaluateAlerts } from "./alerts.js";
 import { MARKETS, createEmptyMarketStatus } from "./config.js";
 import { fetchQuotesForWatchlist } from "./quotes/market-service.js";
+import { handleLongbridgeMessage } from "./longbridge-auth.js";
+import { refreshLongbridgeQuotes } from "./quotes/longbridge-quotes.js";
 import {
   collectWatchlistIds,
   ensureStorageState,
@@ -275,6 +277,8 @@ async function refreshQuotesInternal(reason = "manual") {
     return { ok: true, reason };
   }
 
+  void refreshLongbridgeQuotes(state.watchlist.us).catch(() => {});
+
   await chrome.storage.local.set({
     meta: {
       ...state.meta,
@@ -367,16 +371,38 @@ chrome.storage.onChanged.addListener((changes, areaName) => {
     void updateOffscreenInterval();
   }
 
+  if (changes.longbridgeConnection?.newValue?.status === "connected") {
+    void (async () => {
+      const state = await getStorageState();
+      await refreshLongbridgeQuotes(state.watchlist.us);
+    })().catch(() => {});
+  }
+
   if (changes.settings || changes.watchlist || changes.quotes || changes.alertState) {
     void syncBadgeFromStorage();
   }
 });
 
-chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
+chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
+  if (sender.url === chrome.runtime.getURL("longbridge.html")) {
+    const authorization = handleLongbridgeMessage(message?.type);
+    if (authorization) {
+      authorization.then(sendResponse, () => sendResponse({ error: "provider" }));
+      return true;
+    }
+  }
+
   if (message?.type === "REFRESH_QUOTES") {
     refreshQuotes(message.reason || "popup")
       .then(() => sendResponse({ ok: true }))
       .catch((error) => sendResponse({ ok: false, error: error.message }));
+    return true;
+  }
+
+  if (message?.type === "REFRESH_LONGBRIDGE") {
+    getStorageState()
+      .then((state) => refreshLongbridgeQuotes(state.watchlist.us))
+      .then(() => sendResponse({ ok: true }), () => sendResponse({ ok: false }));
     return true;
   }
 

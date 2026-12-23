@@ -39,6 +39,8 @@ body {
 }
 
 #app { padding: 10px; width: 100%; box-sizing: border-box; height: 100%; }
+.standalone-monitor { width: 100%; min-width: 0; height: 100%; }
+.standalone-monitor #app { width: min(460px, 100%); height: min(420px, 100%); margin: 24px auto 0; }
 .shell { display: grid; gap: 8px; height: 100%; grid-template-rows: auto minmax(0, 1fr); }
 .market-stage { width: 100%; min-height: 0; }
 
@@ -161,7 +163,30 @@ input, select { color: var(--ink); }
 }
 .page-title { font-size: 14px; font-weight: 600; }
 
-.settings-list { display: grid; gap: 6px; }
+.settings-list { display: grid; gap: 6px; align-content: start; overflow-y: auto; }
+
+.setting-item.longbridge-setting {
+  flex-wrap: wrap;
+  border-color: rgba(37, 99, 235, 0.18);
+  background: #f5f8ff;
+}
+.longbridge-icon { font-weight: 750; }
+.longbridge-setting-copy { flex: 1 1 160px; min-width: 0; }
+.longbridge-setting-copy strong { display: block; font-size: 12px; }
+.longbridge-setting-copy small { display: block; color: var(--ink-soft); font-size: 10px; margin-top: 3px; }
+.longbridge-pill {
+  font-size: 10px; color: var(--ink-soft); background: #fff;
+  border: 1px solid var(--line); border-radius: 999px; padding: 3px 6px;
+}
+.longbridge-pill[data-longbridge-status="connected"] { color: var(--down); }
+.longbridge-pill[data-longbridge-status="expired"] { color: var(--warn); }
+.longbridge-action {
+  color: var(--primary); background: #fff; border: 1px solid rgba(37, 99, 235, 0.22);
+  border-radius: 7px; padding: 4px 7px; font-size: 11px; font-weight: 650; white-space: nowrap;
+}
+.longbridge-action:hover { background: #eaf1ff; }
+.longbridge-action:disabled { opacity: 0.55; cursor: wait; }
+.longbridge-action:focus-visible { outline: 2px solid var(--primary); outline-offset: 2px; }
 
 .setting-item {
   display: flex; align-items: center; gap: 8px;
@@ -216,12 +241,25 @@ input, select { color: var(--ink); }
 
 .market {
   display: grid;
-  grid-template-rows: auto auto;
+  grid-template-rows: auto minmax(0, auto);
   align-content: start;
+  max-height: 100%;
   gap: 8px;
   padding: 10px; border: 1px solid var(--line); border-radius: var(--radius);
   background: var(--panel);
 }
+.market:has(.longbridge-notice:not([hidden])) { grid-template-rows: auto auto minmax(0, auto); }
+.longbridge-notice:not([hidden]) {
+  display: flex; align-items: center; gap: 7px; min-height: 28px;
+  margin: 0 var(--lane-side-gap); padding: 5px 7px;
+  border: 1px solid rgba(37, 99, 235, 0.12); border-radius: 8px;
+  background: #f5f8ff; color: var(--ink-soft);
+  font-size: 11px; line-height: 1.35;
+}
+.longbridge-notice-copy { flex: 1; }
+.longbridge-notice-dot { width: 6px; height: 6px; flex: 0 0 auto; border-radius: 100%; background: var(--primary); }
+.longbridge-notice[data-tone="active"] .longbridge-notice-dot { background: var(--down); }
+.longbridge-notice[data-tone="warning"] .longbridge-notice-dot { background: var(--warn); }
 
 /* ── Search ── */
 .add-panel {
@@ -409,6 +447,18 @@ input, select { color: var(--ink); }
 }
 .dot.err { background: var(--danger); }
 
+.sl-quote { display: grid; justify-items: end; flex: 0 0 auto; }
+.sl-regular-quote { display: flex; align-items: center; justify-content: flex-end; gap: 8px; }
+.sl-extended:not(:empty) {
+  display: flex; align-items: baseline; gap: 4px; margin-top: 1px;
+  color: var(--ink-soft); font-size: 10px; line-height: 1.2; white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+.stock-line:has(.sl-extended:not(:empty)) { min-height: var(--stock-line-height); padding-block: 4px; }
+.sl-ext-label { color: var(--primary); font-weight: 650; }
+.sl-ext-price.up { color: var(--up); }
+.sl-ext-price.down { color: var(--down); }
+.sl-ext-time { color: var(--ink-soft); }
 .sl-price { font-size: 14px; font-weight: 700; white-space: nowrap; }
 .sl-change {
   font-size: 11px; font-weight: 600; white-space: nowrap;

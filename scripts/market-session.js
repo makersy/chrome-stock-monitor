@@ -17,32 +17,28 @@ const REGULAR_SESSIONS = {
   us: [[9 * 60 + 30, 16 * 60]]
 };
 
-// 美股盘前/盘后（这些时段免费接口通常拿不到成交价）
-const EXTENDED_SESSIONS = {
-  us: {
-    pre: [4 * 60, 9 * 60 + 30],
-    post: [16 * 60, 20 * 60]
-  }
-};
-
 const WEEKEND_KEYS = new Set(["Sat", "Sun"]);
-
-function zonedClock(date, timeZone) {
-  const parts = new Intl.DateTimeFormat("en-US", {
+const CLOCKS = Object.fromEntries(Object.values(MARKET_TIMEZONE).map((timeZone) => [
+  timeZone,
+  new Intl.DateTimeFormat("en-US", {
     timeZone,
     weekday: "short",
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
     hour: "2-digit",
     minute: "2-digit",
-    hour12: false
-  }).formatToParts(date);
+    hourCycle: "h23"
+  })
+]));
 
-  const pick = (type) => parts.find((part) => part.type === type)?.value;
-  const hour = Number(pick("hour")) % 24;
-  const minute = Number(pick("minute"));
-
+function zonedClock(date, timeZone) {
+  const parts = CLOCKS[timeZone].formatToParts(date);
+  const pick = (type) => parts.find((part) => part.type === type).value;
   return {
     weekday: pick("weekday"),
-    minutes: hour * 60 + minute
+    minutes: Number(pick("hour")) * 60 + Number(pick("minute")),
+    day: `${pick("year")}-${pick("month")}-${pick("day")}`
   };
 }
 
@@ -52,7 +48,18 @@ export function getMarketSession(market, date = new Date()) {
     return null;
   }
 
-  const { weekday, minutes } = zonedClock(date, timeZone);
+  const { weekday, minutes, day } = zonedClock(date, timeZone);
+
+  // 夜盘从周日到周四 20:00 开始，跨午夜后仍属于同一时段。
+  if (market === "us") {
+    if (minutes < 4 * 60 && !WEEKEND_KEYS.has(weekday)) {
+      const previousDay = zonedClock(date.getTime() - 4 * 60 * 60 * 1000, timeZone).day;
+      return { state: "overnight", label: "夜盘", timeZone, key: `${previousDay}:overnight` };
+    }
+    if (minutes >= 20 * 60 && weekday !== "Fri" && weekday !== "Sat") {
+      return { state: "overnight", label: "夜盘", timeZone, key: `${day}:overnight` };
+    }
+  }
 
   if (WEEKEND_KEYS.has(weekday)) {
     return { state: "closed", label: "休市", timeZone };
@@ -65,13 +72,12 @@ export function getMarketSession(market, date = new Date()) {
     return { state: "regular", label: "盘中", timeZone };
   }
 
-  const extended = EXTENDED_SESSIONS[market];
-  if (extended) {
-    if (minutes >= extended.pre[0] && minutes < extended.pre[1]) {
-      return { state: "pre", label: "盘前", timeZone };
+  if (market === "us") {
+    if (minutes >= 4 * 60 && minutes < 9 * 60 + 30) {
+      return { state: "pre", label: "盘前", timeZone, key: `${day}:pre` };
     }
-    if (minutes >= extended.post[0] && minutes < extended.post[1]) {
-      return { state: "post", label: "盘后", timeZone };
+    if (minutes >= 16 * 60 && minutes < 20 * 60) {
+      return { state: "post", label: "盘后", timeZone, key: `${day}:post` };
     }
   }
 

@@ -72,6 +72,17 @@ const EDGE_AUTO_SCROLL_STEP = 8;
 
 let state = null;
 let scrollSaveTimer = null;
+let visibleUsSessionKey;
+let longbridgeNeedsPatch = false;
+const longbridge = {};
+const LONG_BRIDGE_KEYS = ["longbridgeConnection", "longbridgeExtended"];
+const usTradeClock = new Intl.DateTimeFormat("en-US", {
+  timeZone: "America/New_York",
+  hour: "2-digit",
+  minute: "2-digit",
+  second: "2-digit",
+  hourCycle: "h23"
+});
 
 function escapeHtml(value) {
   return String(value)
@@ -526,6 +537,45 @@ function renderControlRow() {
   `;
 }
 
+function longbridgeStatus() {
+  return longbridge.longbridgeConnection?.status || "disconnected";
+}
+
+function longbridgeSnapshot(session) {
+  const connection = longbridge.longbridgeConnection;
+  const snapshot = longbridge.longbridgeExtended;
+  return session?.key && connection?.status === "connected" &&
+    snapshot?.connectionId === connection.connectionId && snapshot.sessionKey === session.key
+    ? snapshot : null;
+}
+
+function renderLongbridgeSetting() {
+  const status = longbridgeStatus();
+  return `
+    <section class="setting-item longbridge-setting">
+      <span class="setting-icon longbridge-icon" aria-hidden="true">LB</span>
+      <div class="longbridge-setting-copy">
+        <strong>${t("longbridge.title")}</strong>
+        <small>${t("longbridge.summary")}</small>
+      </div>
+      <span class="longbridge-pill" data-longbridge-status="${status}">${t(`longbridge.${status}`)}</span>
+      <button type="button" class="longbridge-action" data-action="open-longbridge" data-longbridge-manage>
+        ${t(status === "disconnected" ? "longbridge.connect" : "longbridge.manage")}
+      </button>
+    </section>`;
+}
+
+function patchLongbridgeSetting() {
+  const pill = app.querySelector("[data-longbridge-status]");
+  if (!pill) return;
+  const status = longbridgeStatus();
+  pill.dataset.longbridgeStatus = status;
+  pill.textContent = t(`longbridge.${status}`);
+  app.querySelector("[data-longbridge-manage]").textContent = t(
+    status === "disconnected" ? "longbridge.connect" : "longbridge.manage"
+  );
+}
+
 function renderSettingsPage() {
   const lang = getLang();
   return `
@@ -535,6 +585,7 @@ function renderSettingsPage() {
         <span class="page-title">${t("settings.title")}</span>
       </div>
       <div class="settings-list">
+        ${renderLongbridgeSetting()}
         <div class="setting-item">
           <span class="setting-icon">⟳</span>
           <span class="setting-label">${t("settings.autoRefresh")}</span>
@@ -704,7 +755,23 @@ function renderAlertEditor(stock) {
   `;
 }
 
-function renderStockCard(stock) {
+function renderExtendedPrice(stockId, session, snapshot) {
+  if (!session?.key || longbridgeStatus() !== "connected") return "";
+  const quote = snapshot?.quotes[stockId];
+  const label = t(`longbridge.session.${session.state}`);
+  if (!quote) {
+    const status = snapshot?.error ? "missing" : snapshot?.receivedAt ? "noTrade" : "waiting";
+    return `<span class="sl-ext-placeholder">${label} · ${t(`longbridge.${status}`)}</span>`;
+  }
+  const time = usTradeClock.format(quote.timestamp);
+  const trend = getPriceClass(quote.changePercent);
+  return `<span class="sl-ext-label">${label}</span>
+    <strong class="sl-ext-price ${trend}">$${formatCurrency("us", quote.price)}</strong>
+    ${quote.changePercent === null ? "" : `<span class="sl-ext-price ${trend}">${formatPercent(quote.changePercent)}</span>`}
+    <time class="sl-ext-time" datetime="${new Date(quote.timestamp).toISOString()}">${time} ET</time>`;
+}
+
+function renderStockCard(stock, session, snapshot) {
   const quote = state.quotes[stock.id] || {};
   const alertState = state.alertState[stock.id] || {};
   const priceClass = getPriceClass(quote.changePercent);
@@ -723,13 +790,13 @@ function renderStockCard(stock) {
         <span class="sl-code" data-stock-code>${escapeHtml(stock.code)}</span>
         <span class="sl-badges" data-stock-badges>${badges}</span>
       </div>
-      <span class="sl-price ${priceClass}" data-stock-price>${formatCurrency(
-        stock.market,
-        quote.price
-      )}</span>
-      <span class="sl-change ${priceClass}" data-stock-change>${formatPercent(
-        quote.changePercent
-      )}</span>
+      <div class="sl-quote">
+        <div class="sl-regular-quote">
+          <span class="sl-price ${priceClass}" data-stock-price>${formatCurrency(stock.market, quote.price)}</span>
+          <span class="sl-change ${priceClass}" data-stock-change>${formatPercent(quote.changePercent)}</span>
+        </div>
+        ${stock.market === "us" ? `<div class="sl-extended" data-stock-extended="${escapeHtml(stock.id)}" title="${t("longbridge.quoteHint")}">${renderExtendedPrice(stock.id, session, snapshot)}</div>` : ""}
+      </div>
       <div class="sl-actions">
         <button type="button" class="icon-action-sm ${hasAlert ? "active" : ""}" data-action="toggle-alert-editor" data-stock-id="${stock.id}" title="${t("stock.alert")}" aria-label="${t("stock.alert")}">🔔</button>
         <button type="button" class="icon-action-sm danger" data-action="delete-stock" data-market="${stock.market}" data-stock-id="${stock.id}" title="${t("stock.remove")}" aria-label="${t("stock.remove")}">✕</button>
@@ -743,12 +810,21 @@ function renderMarketColumn(market) {
   const meta = MARKET_META[market];
   const stocks = state.watchlist[market] || [];
   const marketStatus = state.meta.marketStatus[market] || {};
+  const session = market === "us" ? getMarketSession("us") : null;
+  const snapshot = longbridgeSnapshot(session);
+  visibleUsSessionKey = session?.key;
+  longbridgeNeedsPatch = false;
 
   const statusIcon = marketStatus.error ? "!" : "";
   const statusClass = marketStatus.error ? "error" : "";
 
   return `
     <section class="market">
+      ${market === "us" ? `<aside class="longbridge-notice" data-longbridge-notice hidden>
+        <span class="longbridge-notice-dot" aria-hidden="true"></span>
+        <span class="longbridge-notice-copy" data-longbridge-notice-text role="status"></span>
+        <button type="button" class="longbridge-action" data-action="open-longbridge" hidden></button>
+      </aside>` : ""}
       <div class="add-panel">
         <div class="search-shell">
           <span class="search-icon">⌕</span>
@@ -771,7 +847,7 @@ function renderMarketColumn(market) {
         <div class="list">
           ${
             stocks.length
-              ? stocks.map((stock) => renderStockCard(stock)).join("")
+              ? stocks.map((stock) => renderStockCard(stock, session, snapshot)).join("")
               : `<div class="empty">${t("search.empty")}</div>`
           }
         </div>
@@ -841,6 +917,15 @@ function patchMarketStatus(market) {
     statusElement.classList.add("error");
   }
   statusElement.style.display = statusIcon ? "" : "none";
+}
+
+function patchExtendedPrices(session) {
+  visibleUsSessionKey = session?.key;
+  longbridgeNeedsPatch = false;
+  const snapshot = longbridgeSnapshot(session);
+  for (const element of app.querySelectorAll("[data-stock-extended]")) {
+    element.innerHTML = renderExtendedPrice(element.dataset.stockExtended, session, snapshot);
+  }
 }
 
 function patchVisibleStockCards() {
@@ -979,7 +1064,7 @@ function compactAge(iso) {
   return hours < 24 ? `${hours}h` : `${Math.round(hours / 24)}d`;
 }
 
-function describeFeedStatus() {
+function describeFeedStatus(session) {
   const market = uiState.activeMarket;
   const stocks = state.watchlist[market] || [];
 
@@ -987,7 +1072,6 @@ function describeFeedStatus() {
     return { state: "idle", text: "", title: "" };
   }
 
-  const session = getMarketSession(market);
   const intervalSeconds = normalizeRefreshIntervalSeconds(
     state.settings.refreshIntervalSeconds
   );
@@ -1000,12 +1084,11 @@ function describeFeedStatus() {
     return { state: "idle", text: "", title: "" };
   }
 
-  // 盘前/盘后：免费接口拿不到成交价，价格不动是数据源限制，不是故障
-  if (session.state === "pre" || session.state === "post") {
+  if (session.key) {
     return {
       state: "extended",
-      text: session.label,
-      title: `${session.label}时段，当前数据源（腾讯/东财免费接口）不提供成交价，显示的是最近一次成交价。`
+      text: t(`longbridge.session.${session.state}`),
+      title: t(longbridgeStatus() === "connected" ? "longbridge.quoteHint" : "longbridge.notConnectedHint")
     };
   }
 
@@ -1034,6 +1117,53 @@ function describeFeedStatus() {
 
 let lastAutoKickAt = 0;
 
+function patchLongbridgeNotice(session) {
+  const notice = app.querySelector("[data-longbridge-notice]");
+  if (!notice) return;
+  const status = longbridgeStatus();
+  notice.hidden = status === "connected" && (!session?.key || !state.watchlist.us.length);
+  if (notice.hidden) return;
+
+  const snapshot = longbridgeSnapshot(session);
+  let message = "noticeConnect";
+  let tone = "default";
+  if (status === "expired") {
+    message = "noticeExpired";
+    tone = "warning";
+  } else if (status === "connected") {
+    if (snapshot?.error) {
+      message = snapshot.error === "permission" ? "noticePermission" : "noticeUnavailable";
+      tone = "warning";
+    } else if (!state.settings.autoRefresh) {
+      message = "noticePaused";
+    } else if (!snapshot?.receivedAt) {
+      message = "noticeWaiting";
+    } else if (Date.now() - snapshot.receivedAt >
+      Math.max(15000, normalizeRefreshIntervalSeconds(state.settings.refreshIntervalSeconds) * 2500)) {
+      message = "noticeStale";
+      tone = "warning";
+    } else {
+      message = "noticeActive";
+      tone = "active";
+    }
+  }
+
+  notice.dataset.tone = tone;
+  const copy = notice.querySelector("[data-longbridge-notice-text]");
+  const text = t(`longbridge.${message}`);
+  if (copy.textContent !== text) copy.textContent = text;
+  const button = notice.querySelector("button");
+  const canRefresh = status === "connected" && snapshot?.error !== "permission" &&
+    (!state.settings.autoRefresh || tone === "warning");
+  button.hidden = status === "connected" && snapshot?.error !== "permission" && !canRefresh;
+  if (!button.hidden) {
+    const label = canRefresh ? "refresh" : status === "connected" ? "manage" : "connect";
+    button.dataset.action = canRefresh ? "refresh-longbridge" : "open-longbridge";
+    const text = t(`longbridge.${label}`);
+    if (button.textContent !== text) button.textContent = text;
+  }
+}
+
 function patchFeedStatus() {
   if (!state) {
     return;
@@ -1044,7 +1174,15 @@ function patchFeedStatus() {
     return;
   }
 
-  const status = describeFeedStatus();
+  const session = getMarketSession(uiState.activeMarket);
+  if (uiState.activeMarket === "us") {
+    patchLongbridgeNotice(session);
+    if ((longbridgeNeedsPatch || visibleUsSessionKey !== session?.key) && !isDragSortBusy()) {
+      patchExtendedPrices(session);
+    }
+  }
+
+  const status = describeFeedStatus(session);
   element.textContent = status.text;
   element.dataset.state = status.state;
   element.title = status.title || "";
@@ -1325,6 +1463,24 @@ app.addEventListener("click", async (event) => {
     return;
   }
 
+  if (action === "open-longbridge") {
+    await chrome.tabs.create({ url: chrome.runtime.getURL("longbridge.html") });
+    return;
+  }
+
+  if (action === "refresh-longbridge") {
+    target.disabled = true;
+    try {
+      await sendMessage({ type: "REFRESH_LONGBRIDGE" });
+    } catch {
+      uiState.errorMessage = t("error.refreshFailed");
+      render();
+    } finally {
+      target.disabled = false;
+    }
+    return;
+  }
+
   if (action === "switch-market") {
     const nextMarket = target.dataset.market;
     if (nextMarket && MARKETS.includes(nextMarket) && nextMarket !== uiState.activeMarket) {
@@ -1492,6 +1648,19 @@ chrome.storage.onChanged.addListener((_changes, areaName) => {
     return;
   }
 
+  let longbridgeChanged = false;
+  for (const key of LONG_BRIDGE_KEYS) {
+    if (_changes[key]) {
+      longbridge[key] = _changes[key].newValue;
+      longbridgeChanged = true;
+    }
+  }
+  if (longbridgeChanged && state) {
+    longbridgeNeedsPatch = true;
+    if (uiState.settingsOpen && _changes.longbridgeConnection) patchLongbridgeSetting();
+    else if (uiState.activeMarket === "us") patchFeedStatus();
+  }
+
   const changedKeys = STORAGE_KEYS.filter((key) => Object.hasOwn(_changes, key));
   if (!changedKeys.length) {
     return;
@@ -1550,8 +1719,16 @@ document.addEventListener("visibilitychange", () => {
 async function boot() {
   await initI18n();
 
-  const savedUi = await getUiState();
-  if (savedUi.activeMarket && MARKETS.includes(savedUi.activeMarket)) {
+  const [savedUi, provider] = await Promise.all([
+    getUiState(), chrome.storage.local.get(LONG_BRIDGE_KEYS)
+  ]);
+  Object.assign(longbridge, provider);
+  const requestedMarket = new URLSearchParams(location.search).get("market");
+  if (MARKETS.includes(requestedMarket)) {
+    document.documentElement.classList.add("standalone-monitor");
+    uiState.activeMarket = requestedMarket;
+    await saveUiState({ ...savedUi, activeMarket: requestedMarket });
+  } else if (MARKETS.includes(savedUi.activeMarket)) {
     uiState.activeMarket = savedUi.activeMarket;
   }
   if (savedUi.marketScroll) {

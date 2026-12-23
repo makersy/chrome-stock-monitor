@@ -20,6 +20,8 @@
     "https://qt.gtimg.cn/*",
     "https://smartbox.gtimg.cn/*",
     "https://searchapi.eastmoney.com/*",
-    "https://push2.eastmoney.com/*"
+    "https://push2.eastmoney.com/*",
+    "https://openapi.longbridge.com/*",
+    "https://openapi.longbridge.cn/*"
   ]
 }
