@@ -1,5 +1,7 @@
 export const MARKETS = ["a", "hk", "us"];
 
+export const MAX_US_WATCHLIST_STOCKS = 500;
+
 export const MARKET_META = {
   a: {
     titleKey: "market.a",

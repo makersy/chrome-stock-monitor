@@ -41,11 +41,11 @@ git clone https://github.com/makersy/chrome-stock-monitor.git
 
 ## Data Sources
 
-Regular quotes and search use public Tencent and Eastmoney interfaces. No account is required for regular quotes.
+Regular quotes and search use public Tencent and Eastmoney interfaces. No account is required.
 
-**US extended hours (optional):** Select **Connect Longbridge** on the US tab or in Settings, then scan the QR code with your phone or open the official Longbridge page in your browser. A Longbridge account with US OpenAPI quote permissions is required. The extension does not ask for your password or trading permissions. Disconnect at any time in **Settings → Longbridge → Manage**.
+**US Longbridge quotes (optional):** Select **Connect Longbridge** on the US tab or in Settings, then scan the QR code with your phone or open the official Longbridge page in your browser. A Longbridge account with US OpenAPI quote permissions is required. The extension does not ask for your password or trading permissions. Disconnect at any time in **Settings → Longbridge → Manage**. The US watchlist is limited to 500 stocks, matching Longbridge's maximum quote request size.
 
-The latest reported premarket, after-hours, or overnight trade appears below the regular quote with its trade time in ET. Not all stocks trade outside regular hours, and extended-hours prices do not trigger change or target-price alerts.
+After connecting, each stock shows Longbridge's latest quote for the current session and its trade time in ET, covering regular, premarket, after-hours, and overnight sessions. Tencent US quote requests are skipped outside regular hours; A-share and HK quotes continue using their existing sources. Not all stocks trade outside regular hours, and Longbridge quote-row prices do not trigger change or target-price alerts.
 
 ## Screenshots
 

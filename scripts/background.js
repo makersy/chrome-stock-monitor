@@ -1,5 +1,6 @@
 import { evaluateAlerts } from "./alerts.js";
 import { MARKETS, createEmptyMarketStatus } from "./config.js";
+import { getMarketSession } from "./market-session.js";
 import { fetchQuotesForWatchlist } from "./quotes/market-service.js";
 import { handleLongbridgeMessage } from "./longbridge-auth.js";
 import { refreshLongbridgeQuotes } from "./quotes/longbridge-quotes.js";
@@ -277,8 +278,6 @@ async function refreshQuotesInternal(reason = "manual") {
     return { ok: true, reason };
   }
 
-  void refreshLongbridgeQuotes(state.watchlist.us).catch(() => {});
-
   await chrome.storage.local.set({
     meta: {
       ...state.meta,
@@ -286,7 +285,12 @@ async function refreshQuotesInternal(reason = "manual") {
     }
   });
 
-  const result = await fetchQuotesForWatchlist(state.watchlist);
+  const usSession = getMarketSession("us");
+  const { longbridgeConnection } = await chrome.storage.local.get("longbridgeConnection");
+  const skipUs = state.watchlist.us.length > 0 &&
+    longbridgeConnection?.status === "connected" && usSession?.state !== "regular";
+  const result = await fetchQuotesForWatchlist(state.watchlist, { skipUs });
+  await refreshLongbridgeQuotes(state.watchlist.us).catch(() => {});
   const hasWatchlistUpdates = Object.keys(result.watchlistUpdates || {}).length > 0;
   const nextWatchlist = hasWatchlistUpdates
     ? applyWatchlistUpdates(state.watchlist, result.watchlistUpdates)

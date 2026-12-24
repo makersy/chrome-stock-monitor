@@ -69,7 +69,12 @@ export function getMarketSession(market, date = new Date()) {
     ([start, end]) => minutes >= start && minutes < end
   );
   if (regular) {
-    return { state: "regular", label: "盘中", timeZone };
+    return {
+      state: "regular",
+      label: "盘中",
+      timeZone,
+      ...(market === "us" ? { key: `${day}:regular` } : {})
+    };
   }
 
   if (market === "us") {

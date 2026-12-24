@@ -1110,7 +1110,7 @@ function describeFeedStatus(session) {
 
   return {
     state: "ok",
-    text: `${session.label} ${age}`.trim(),
+    text: session.label,
     title: `盘中，最后更新于 ${fullAge || "刚刚"}`
   };
 }
@@ -1270,10 +1270,12 @@ async function manualRefresh(reason) {
 }
 
 async function addStockCandidate(stock) {
-  const { added } = await upsertWatchlistStock(stock);
+  const { added, limitReached } = await upsertWatchlistStock(stock);
   uiState.search[stock.market] = "";
   resetSearchState(stock.market);
-  uiState.errorMessage = added ? "" : t("error.stockExists");
+  uiState.errorMessage = limitReached
+    ? t("error.usWatchlistLimit")
+    : added ? "" : t("error.stockExists");
   await refreshState();
 
   if (added) {

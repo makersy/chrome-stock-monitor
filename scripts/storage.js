@@ -4,6 +4,7 @@ import {
   DEFAULT_SETTINGS,
   DEFAULT_WATCHLIST,
   MARKETS,
+  MAX_US_WATCHLIST_STOCKS,
   STORAGE_KEYS,
   createEmptyMarketStatus
 } from "./config.js";
@@ -181,8 +182,10 @@ export async function upsertWatchlistStock(stock) {
   const nextWatchlist = normalizeWatchlist(state.watchlist);
   const item = prepareStockRecord(stock);
   const exists = nextWatchlist[item.market].some((entry) => entry.id === item.id);
+  const limitReached = !exists && item.market === "us" &&
+    nextWatchlist.us.length >= MAX_US_WATCHLIST_STOCKS;
 
-  if (!exists) {
+  if (!exists && !limitReached) {
     // 找到最后一个置顶股票的位置，插入到其后面
     const list = nextWatchlist[item.market];
     let insertIndex = 0;
@@ -196,7 +199,8 @@ export async function upsertWatchlistStock(stock) {
   }
 
   return {
-    added: !exists,
+    added: !exists && !limitReached,
+    limitReached,
     stock: item
   };
 }
@@ -210,7 +214,9 @@ export async function importSampleWatchlist(sampleWatchlist) {
     (sampleWatchlist[market] || []).forEach((stock) => {
       const item = prepareStockRecord(stock);
       const exists = nextWatchlist[market].some((entry) => entry.id === item.id);
-      if (!exists) {
+      const limitReached = market === "us" &&
+        nextWatchlist.us.length >= MAX_US_WATCHLIST_STOCKS;
+      if (!exists && !limitReached) {
         nextWatchlist[market].push(item);
         addedCount += 1;
       }

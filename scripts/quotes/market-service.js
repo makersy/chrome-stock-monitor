@@ -369,14 +369,14 @@ async function fetchEastmoneyHkIndices() {
   return result;
 }
 
-export async function fetchQuotesForWatchlist(watchlist) {
+export async function fetchQuotesForWatchlist(watchlist, { skipUs = false } = {}) {
   const quotes = {};
   const marketStatus = {};
   const watchlistUpdates = {};
   let indexQuotes = {};
 
   const hkStocks = watchlist.hk || [];
-  const tencentStocks = (watchlist.a || []).concat(watchlist.us || []);
+  const tencentStocks = (watchlist.a || []).concat(skipUs ? [] : watchlist.us || []);
   const hasAnyStocks = hkStocks.length > 0 || tencentStocks.length > 0;
 
   if (!hasAnyStocks) {
