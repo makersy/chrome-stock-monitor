@@ -3,8 +3,9 @@ import { expireLongbridgeConnection, getLongbridgeCredentials } from "../longbri
 
 const QUOTE_PATH = "/v1/quote/quotes";
 const MAX_SYMBOLS = 500;
-const MIN_REFRESH_MS = 5000;
+const MIN_REFRESH_MS = 30000;
 const SESSION_FIELDS = {
+  regular: ["last_done", "lastDone"],
   pre: ["pre_market_quote", "preMarketQuote"],
   post: ["post_market_quote", "postMarketQuote"],
   overnight: ["over_night_quote", "overNightQuote"]
@@ -16,8 +17,10 @@ let retryAt = 0;
 
 export function parseExtendedQuote(row, session, now) {
   const [snake, camel] = SESSION_FIELDS[session.state];
-  const extended = row[snake] ?? row[camel];
-  const price = Number(extended?.last_done ?? extended?.lastDone);
+  const extended = session.state === "regular" ? row : row[snake] ?? row[camel];
+  const price = Number(session.state === "regular"
+    ? extended?.last_done ?? extended?.lastDone
+    : extended?.last_done ?? extended?.lastDone);
   const timestamp = Number(extended?.timestamp) * 1000;
   if (!(price > 0 && Number.isFinite(price) && timestamp > 0 && timestamp <= now) ||
       getMarketSession("us", new Date(timestamp))?.key !== session.key) {

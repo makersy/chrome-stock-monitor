@@ -47,6 +47,16 @@ test("does not use a regular quote, another session, a future timestamp, or yest
   }
 });
 
+ test("parses Longbridge regular-session quotes", () => {
+  const now = "2026-12-18T15:00:00Z";
+  const timestamp = "2026-12-18T14:59:30Z";
+  const row = { last_done: "101.5", prev_close: "100", timestamp: asSeconds(timestamp) };
+  const quote = parseExtendedQuote(row, sessionAt(now), Date.parse(now));
+  assert.equal(quote.price, 101.5);
+  assert.equal(quote.timestamp, Date.parse(timestamp));
+  assert.ok(Math.abs(quote.changePercent - 1.5) < 1e-8);
+});
+
 test("a valid after-hours quote without a reference close does not invent a percentage", () => {
   const now = "2026-12-18T21:30:00Z";
   const timestamp = "2026-12-18T21:23:00Z";
@@ -100,7 +110,7 @@ test("refreshes a rejected token once, preserves the last trade on 429 and does 
   assert.equal(local.quotes.aapl.price, 100);
   assert.equal(local.alertState.aapl.price.active, false);
 
-  t.mock.timers.tick(5100);
+  t.mock.timers.tick(30100);
   await refreshLongbridgeQuotes(stocks);
   assert.equal(local.longbridgeExtended.error, "rate");
   assert.equal(local.longbridgeExtended.quotes.aapl.price, 124);
