@@ -1,3 +1,5 @@
+import { normalizeUsTicker } from "./search-provider.js";
+
 function cn(symbol, code, name, pinyin, shortPinyin, aliases = []) {
   return [symbol, code, name, pinyin, shortPinyin, aliases];
 }
@@ -382,8 +384,9 @@ export function createManualCandidate(market, query) {
     };
   }
 
-  if (market === "us" && /^[A-Za-z][A-Za-z0-9.-]{0,9}$/.test(raw)) {
-    const code = raw.toUpperCase();
+  if (market === "us" && raw.length <= 10) {
+    const code = normalizeUsTicker(raw);
+    if (!code) return null;
     return {
       market,
       symbol: `us${code}`,

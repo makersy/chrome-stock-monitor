@@ -47,6 +47,8 @@ Regular quotes and search use public Tencent and Eastmoney interfaces. No accoun
 
 After connecting, each stock shows Longbridge's latest quote for the current session and its trade time in ET, covering regular, premarket, after-hours, and overnight sessions. Tencent US quote requests are skipped outside regular hours; A-share and HK quotes continue using their existing sources. Not all stocks trade outside regular hours, and Longbridge quote-row prices do not trigger change or target-price alerts.
 
+Existing US symbols are updated automatically without changing order, pins, or alerts. When connected, the extension verifies new symbols with Longbridge in batches and saves the matches. Select **Refresh** to retry a missing match. **No trade this session** means the symbol matched but no valid trade price was received for the current session.
+
 ## Screenshots
 
 ![Main](screenshots/main.png)

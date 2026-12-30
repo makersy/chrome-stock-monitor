@@ -1,11 +1,11 @@
+import { LONG_BRIDGE_MIN_REFRESH_INTERVAL_SECONDS, MAX_US_WATCHLIST_STOCKS } from "../config.js";
+import { normalizeUsTicker } from "../data/search-provider.js";
 import { getMarketSession } from "../market-session.js";
 import { expireLongbridgeConnection, getLongbridgeCredentials } from "../longbridge-auth.js";
+import { fetchLongbridgeRealtimeQuotes } from "./longbridge-stream.js";
 
-const QUOTE_PATH = "/v1/quote/quotes";
-const MAX_SYMBOLS = 500;
-const MIN_REFRESH_MS = 30000;
+const MIN_REFRESH_MS = LONG_BRIDGE_MIN_REFRESH_INTERVAL_SECONDS * 1000;
 const SESSION_FIELDS = {
-  regular: ["last_done", "lastDone"],
   pre: ["pre_market_quote", "preMarketQuote"],
   post: ["post_market_quote", "postMarketQuote"],
   overnight: ["over_night_quote", "overNightQuote"]
@@ -14,13 +14,16 @@ const SESSION_FIELDS = {
 let inFlight;
 let lastRequestKey;
 let retryAt = 0;
+let blockedUntil = 0;
+let lastConnectionId;
 
 export function parseExtendedQuote(row, session, now) {
-  const [snake, camel] = SESSION_FIELDS[session.state];
-  const extended = session.state === "regular" ? row : row[snake] ?? row[camel];
-  const price = Number(session.state === "regular"
-    ? extended?.last_done ?? extended?.lastDone
-    : extended?.last_done ?? extended?.lastDone);
+  let extended = row;
+  if (session.state !== "regular") {
+    const [snake, camel] = SESSION_FIELDS[session.state];
+    extended = row[snake] ?? row[camel];
+  }
+  const price = Number(extended?.last_done ?? extended?.lastDone);
   const timestamp = Number(extended?.timestamp) * 1000;
   if (!(price > 0 && Number.isFinite(price) && timestamp > 0 && timestamp <= now) ||
       getMarketSession("us", new Date(timestamp))?.key !== session.key) {
@@ -32,8 +35,8 @@ export function parseExtendedQuote(row, session, now) {
   return { price, timestamp, changePercent };
 }
 
-async function requestBatch(symbols, { accessToken, region, origin }) {
-  const response = await fetch(`${origin}${QUOTE_PATH}`, {
+async function requestBatch(endpoint, symbols, { accessToken, region, origin }) {
+  const response = await fetch(`${origin}/v1/quote/${endpoint}`, {
     method: "POST",
     headers: {
       Authorization: `Bearer ${accessToken}`,
@@ -45,112 +48,183 @@ async function requestBatch(symbols, { accessToken, region, origin }) {
     redirect: "error",
     cache: "no-store",
     signal: AbortSignal.timeout(10000)
-  });
+  }).catch(() => null);
+  if (!response) return { error: "unavailable" };
   if (response.status === 401) return { error: "unauthorized" };
   if (response.status === 429) {
     const retryAfter = response.headers.get("Retry-After");
     const after = Number(retryAfter) * 1000 || Date.parse(retryAfter) - Date.now();
-    return { error: "rate", backoff: Math.max(30000, after || 0) };
+    return { error: "rate", backoff: Math.max(MIN_REFRESH_MS, after || 0) };
   }
-
-  const payload = await response.json();
-  if (Number(payload?.code) === 301604 || response.status === 403) return { error: "permission" };
+  if (response.status === 403) return { error: "permission" };
+  const payload = await response.json().catch(() => null);
+  if (Number(payload?.code) === 301604) return { error: "permission" };
   if (!response.ok || Number(payload?.code) !== 0 || !payload?.data) return { error: "unavailable" };
-  return { rows: payload.data.secu_quote ?? payload.data.secuQuote ?? [] };
+  const rows = endpoint === "static-info"
+    ? payload.data.secu_static_info ?? payload.data.secuStaticInfo
+    : payload.data.secu_quote ?? payload.data.secuQuote;
+  return Array.isArray(rows) ? { rows } : { error: "unavailable" };
 }
 
-async function refresh(stocks) {
-  const session = getMarketSession("us");
-  if (!session?.key) return;
+// Both endpoints share the same token renewal and rate-limit budget for a refresh.
+function createRequester(connectionId) {
+  let credentials;
+  let renewed = false;
+  return async (endpoint, symbols) => {
+    const rows = new Map();
+    for (let i = 0; i < symbols.length; i += MAX_US_WATCHLIST_STOCKS) {
+      const batch = symbols.slice(i, i + MAX_US_WATCHLIST_STOCKS);
+      credentials ??= await getLongbridgeCredentials({ connectionId });
+      if (!credentials) return { error: "unavailable" };
+      let result = endpoint === "quotes"
+        ? await fetchLongbridgeRealtimeQuotes(batch, credentials)
+        : await requestBatch(endpoint, batch, credentials);
+      if (result.error === "unauthorized" && !renewed) {
+        renewed = true;
+        credentials = await getLongbridgeCredentials({ connectionId, forceRefresh: true });
+        if (!credentials) return { error: "unavailable" };
+        result = endpoint === "quotes"
+          ? await fetchLongbridgeRealtimeQuotes(batch, credentials)
+          : await requestBatch(endpoint, batch, credentials);
+      }
+      if (result.error === "unauthorized") await expireLongbridgeConnection(connectionId);
+      if (result.error) {
+        if (result.backoff || result.error === "permission") {
+          blockedUntil = Date.now() + (result.backoff || 60000);
+        }
+        return result;
+      }
+      const responseRows = result.rows instanceof Map ? result.rows.values() : result.rows;
+      for (const row of responseRows) rows.set(row.symbol, row);
+    }
+    return { rows };
+  };
+}
 
-  const { longbridgeConnection, longbridgeExtended } = await chrome.storage.local.get([
-    "longbridgeConnection", "longbridgeExtended"
-  ]);
-  if (longbridgeConnection?.status !== "connected") return;
-  const { connectionId } = longbridgeConnection;
-
-  const idsBySymbol = new Map();
-  for (const { id, code } of stocks) {
-    if (!/^[A-Z][A-Z0-9.-]*$/.test(code)) continue;
-    const symbol = `${code}.US`;
-    const ids = idsBySymbol.get(symbol);
-    if (ids) ids.push(id);
-    else idsBySymbol.set(symbol, [id]);
+async function verifySymbols(request, stocks, updates) {
+  if (!stocks.length) return "";
+  const candidates = new Set();
+  for (const { code } of stocks) {
+    if (code && normalizeUsTicker(code) === code) candidates.add(`${code}.US`);
   }
-  if (!idsBySymbol.size) return;
+  const result = await request("static-info", [...candidates]);
+  if (result.error) return result.error;
+  for (const { id, code } of stocks) {
+    const symbol = `${code}.US`;
+    const row = result.rows.get(symbol);
+    const matches = candidates.has(symbol) && row?.currency === "USD" &&
+      (!row.board || row.board.startsWith("US"));
+    // Absent = pending, null = checked and not matched. Never cache a transport error as a miss.
+    updates.set(id, { code, longbridgeSymbol: matches ? symbol : null });
+  }
+  return "";
+}
 
-  const requestKey = `${connectionId}:${session.key}`;
-  if (lastRequestKey === requestKey && Date.now() < retryAt) return;
+async function fetchSession(request, stocks, session, previous, updates, quotes, statuses) {
+  const symbols = new Set();
+  for (const stock of stocks) {
+    const { longbridgeSymbol } = updates.get(stock.id) ?? stock;
+    if (longbridgeSymbol === null) statuses[stock.id] = "unmatched";
+    else if (longbridgeSymbol === undefined) statuses[stock.id] = "verificationFailed";
+    else symbols.add(longbridgeSymbol);
+  }
+  if (!symbols.size) return "";
+  const result = await request("quotes", [...symbols]);
+  if (result.error) return result.error;
+
+  const now = Date.now();
+  const recheck = [];
+  for (const stock of stocks) {
+    const { id } = stock;
+    const { longbridgeSymbol } = updates.get(id) ?? stock;
+    if (!longbridgeSymbol) continue;
+    const row = result.rows.get(longbridgeSymbol);
+    if (!row) {
+      statuses[id] = "missing";
+      // Recheck once per absence, not on every poll or for a trade-less session.
+      if (!updates.has(id) && previous?.statuses?.[id] !== "missing") recheck.push(stock);
+      continue;
+    }
+    const quote = parseExtendedQuote(row, session, now);
+    const cached = previous?.quotes[id];
+    if (cached && (!quote || cached.timestamp > quote.timestamp)) quotes[id] = cached;
+    else if (quote) quotes[id] = quote;
+    else statuses[id] = "noTrade";
+  }
+  const error = await verifySymbols(request, recheck, updates);
+  for (const { id } of recheck) {
+    if (updates.get(id)?.longbridgeSymbol === null) statuses[id] = "unmatched";
+    else if (error) statuses[id] = "verificationFailed";
+  }
+  return error;
+}
+
+async function refresh(retryUnmatched) {
+  const { longbridgeConnection, longbridgeExtended, watchlist } = await chrome.storage.local.get([
+    "longbridgeConnection", "longbridgeExtended", "watchlist"
+  ]);
+  const stocks = watchlist?.us;
+  if (!stocks?.length || longbridgeConnection?.status !== "connected") return;
+  const { connectionId } = longbridgeConnection;
+  const session = getMarketSession("us");
+  const previous = longbridgeExtended?.connectionId === connectionId &&
+    longbridgeExtended.sessionKey === session.key ? longbridgeExtended : null;
+  const pending = stocks.filter((stock) => stock.longbridgeSymbol === undefined ||
+    (retryUnmatched && stock.longbridgeSymbol === null));
+  if (!session.key && !pending.length) return;
+
+  const requestKey = `${session.key}:${stocks.map((stock) => stock.id).sort().join(",")}`;
+  if (lastConnectionId === connectionId) {
+    if (Date.now() < blockedUntil || (!retryUnmatched && lastRequestKey === requestKey && Date.now() < retryAt)) return;
+  } else {
+    lastConnectionId = connectionId;
+    blockedUntil = 0;
+  }
   lastRequestKey = requestKey;
   retryAt = Date.now() + MIN_REFRESH_MS;
 
-  const previous = longbridgeExtended?.connectionId === connectionId &&
-    longbridgeExtended.sessionKey === session.key ? longbridgeExtended : null;
+  const request = createRequester(connectionId);
+  const updates = new Map();
   const quotes = {};
-  let error = "";
-  try {
-    let credentials = await getLongbridgeCredentials({ connectionId });
-    if (!credentials) {
-      error = "unavailable";
-    } else {
-      let renewed = false;
-      const symbols = [...idsBySymbol.keys()];
-      for (let i = 0; i < symbols.length; i += MAX_SYMBOLS) {
-        const batch = symbols.slice(i, i + MAX_SYMBOLS);
-        let result = await requestBatch(batch, credentials);
-        if (result.error === "unauthorized" && !renewed) {
-          renewed = true;
-          credentials = await getLongbridgeCredentials({ connectionId, forceRefresh: true });
-          result = credentials ? await requestBatch(batch, credentials) : { error: "unavailable" };
-        }
-        if (result.error === "unauthorized") {
-          await expireLongbridgeConnection(connectionId);
-          return;
-        }
-        if (result.error) {
-          const backoff = result.backoff ?? (result.error === "permission" ? 60000 : 0);
-          if (backoff) retryAt = Date.now() + backoff;
-          error = result.error;
-          break;
-        }
+  const statuses = {};
+  let error = await verifySymbols(request, pending, updates);
+  if (session.key && (!error || error === "unavailable")) {
+    const quoteError = await fetchSession(request, stocks, session, previous, updates, quotes, statuses);
+    error = quoteError || error;
+  }
 
-        const now = Date.now();
-        for (const row of result.rows) {
-          const ids = idsBySymbol.get(row.symbol);
-          if (!ids) continue;
-          const quote = parseExtendedQuote(row, session, now);
-          if (quote) {
-            for (const id of ids) quotes[id] = quote;
-          }
-        }
+  const current = await chrome.storage.local.get(updates.size ? ["longbridgeConnection", "watchlist"] : "longbridgeConnection");
+  if (current.longbridgeConnection?.connectionId !== connectionId || current.longbridgeConnection.status !== "connected") return;
+  const changes = {};
+  // Merge into the latest list: the user may have edited alerts, reordered or removed stocks during I/O.
+  if (updates.size) {
+    for (const stock of current.watchlist.us) {
+      const update = updates.get(stock.id);
+      if (update && stock.code === update.code && stock.longbridgeSymbol !== update.longbridgeSymbol) {
+        stock.longbridgeSymbol = update.longbridgeSymbol;
+        changes.watchlist = current.watchlist;
       }
     }
-  } catch {
-    error = "unavailable";
   }
-
-  if (error && previous?.error === error) return;
-  if (!error && previous) {
-    for (const { id } of stocks) {
-      const cached = previous.quotes[id];
-      if (cached && (!quotes[id] || cached.timestamp > quotes[id].timestamp)) quotes[id] = cached;
+  if (session.key) {
+    if (error) {
+      for (const { id, longbridgeSymbol } of stocks) {
+        if (quotes[id] || statuses[id]) continue;
+        if (longbridgeSymbol === undefined && !updates.has(id)) statuses[id] = "verificationFailed";
+        else if (previous?.quotes[id]) quotes[id] = previous.quotes[id];
+      }
     }
+    changes.longbridgeExtended = {
+      connectionId, sessionKey: session.key, transport: "websocket", quotes, statuses,
+      hasUnmatched: Object.values(statuses).includes("unmatched"),
+      receivedAt: error ? previous?.receivedAt ?? null : Date.now(), error
+    };
   }
-  const current = (await chrome.storage.local.get("longbridgeConnection")).longbridgeConnection;
-  if (current?.connectionId !== connectionId || current.status !== "connected") return;
-  await chrome.storage.local.set({
-    longbridgeExtended: {
-      connectionId,
-      sessionKey: session.key,
-      quotes: error ? previous?.quotes ?? {} : quotes,
-      receivedAt: error ? previous?.receivedAt ?? null : Date.now(),
-      error
-    }
-  });
+  if (changes.watchlist || changes.longbridgeExtended) await chrome.storage.local.set(changes);
 }
 
-export function refreshLongbridgeQuotes(stocks) {
-  if (!stocks.length) return;
-  inFlight ??= refresh(stocks).finally(() => { inFlight = null; });
+export function refreshLongbridgeQuotes({ retryUnmatched = false } = {}) {
+  if (inFlight && retryUnmatched) return inFlight.then(() => refreshLongbridgeQuotes({ retryUnmatched }));
+  inFlight ??= refresh(retryUnmatched).finally(() => { inFlight = null; });
   return inFlight;
 }

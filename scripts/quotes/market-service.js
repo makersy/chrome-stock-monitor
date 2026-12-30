@@ -63,7 +63,7 @@ function parseQuoteLine(line) {
   const name = fields[1] || symbol;
   const rawNameEn = fields[46] || "";
   const nameEn = rawNameEn && /[a-zA-Z]/.test(rawNameEn) ? rawNameEn : ""; // 过滤掉纯数字/中文
-  const code = fields[2] || symbol.replace(/^(sh|sz|hk|us)/i, "");
+  const code = symbol.startsWith("us") ? symbol.slice(2) : fields[2] || symbol.replace(/^(sh|sz|hk)/i, "");
   const price = toNumber(fields[3]);
   const prevClose = toNumber(fields[4]);
   const open = toNumber(fields[5]);
@@ -433,7 +433,7 @@ export async function fetchQuotesForWatchlist(watchlist, { skipUs = false } = {}
   // A 股 / 美股（Tencent）
   ["a", "us"].forEach((market) => {
     const stocks = watchlist[market] || [];
-    if (!stocks.length) {
+    if (!stocks.length || (market === "us" && skipUs)) {
       marketStatus[market] = { loading: false, error: "", lastUpdated: null };
       return;
     }
@@ -469,7 +469,7 @@ export async function fetchQuotesForWatchlist(watchlist, { skipUs = false } = {}
         watchlistUpdates[stock.id] = {
           name: quote.name,
           nameEn: quote.nameEn || "",
-          code: quote.code || stock.code,
+          ...(market === "us" ? {} : { code: quote.code || stock.code }),
           isCustom: false
         };
       }

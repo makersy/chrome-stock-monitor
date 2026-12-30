@@ -9,13 +9,12 @@ function normalizeQuery(query) {
     .toLowerCase();
 }
 
-function normalizeUsTicker(raw) {
-  const ticker = String(raw || "")
-    .trim()
-    .replace(/\.(?:n|ny|oq|ob|pk|ps|to|l|ax|ns|ss|sz|sh|hk)$/i, "")
-    .replace(/[^a-z0-9.-]/gi, "");
-
-  return ticker.toUpperCase();
+export function normalizeUsTicker(raw) {
+  // Only strip provider suffixes, never the share class in e.g. BRK.B.N.
+  const ticker = String(raw || "").trim().toUpperCase()
+    .replace(/\.US$/, "")
+    .replace(/\.(?:N|NY|OQ|OB|PK|PS)$/, "");
+  return /^[A-Z][A-Z0-9]*(?:[.-][A-Z0-9]+)*$/.test(ticker) ? ticker : "";
 }
 
 function decodeEscapedText(value) {

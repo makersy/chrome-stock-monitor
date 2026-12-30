@@ -8,6 +8,7 @@ import {
   STORAGE_KEYS,
   createEmptyMarketStatus
 } from "./config.js";
+import { normalizeUsTicker } from "./data/search-provider.js";
 
 function clone(value) {
   return JSON.parse(JSON.stringify(value));
@@ -45,11 +46,26 @@ export function normalizeAlerts(alerts = {}) {
 }
 
 export function prepareStockRecord(stock) {
+  let symbol = String(stock.symbol || "").trim();
+  let code = String(stock.code || "").trim().toUpperCase();
+  let longbridgeSymbol;
+  if (stock.market === "us") {
+    // Legacy quote updates overwrote code with a RIC, but not the Tencent request symbol.
+    const ticker = normalizeUsTicker(symbol.startsWith("us") ? symbol.slice(2) : code);
+    if (ticker) {
+      code = ticker;
+      symbol = `us${ticker}`;
+    }
+    if (stock.longbridgeSymbol === null || stock.longbridgeSymbol === `${ticker}.US`) {
+      longbridgeSymbol = stock.longbridgeSymbol;
+    }
+  }
   return {
-    id: stock.id || `${stock.market}:${stock.symbol}`,
+    id: stock.id || `${stock.market}:${symbol}`,
     market: stock.market,
-    symbol: String(stock.symbol || "").trim(),
-    code: String(stock.code || "").trim().toUpperCase(),
+    symbol,
+    code,
+    ...(longbridgeSymbol !== undefined ? { longbridgeSymbol } : {}),
     name: decodeEscapedText(stock.name || stock.code || "").trim(),
     nameEn: String(stock.nameEn || "").trim(),
     isCustom: Boolean(stock.isCustom),
@@ -181,7 +197,7 @@ export async function upsertWatchlistStock(stock) {
   const state = await getStorageState();
   const nextWatchlist = normalizeWatchlist(state.watchlist);
   const item = prepareStockRecord(stock);
-  const exists = nextWatchlist[item.market].some((entry) => entry.id === item.id);
+  const exists = nextWatchlist[item.market].some((entry) => entry.id === item.id || entry.symbol === item.symbol);
   const limitReached = !exists && item.market === "us" &&
     nextWatchlist.us.length >= MAX_US_WATCHLIST_STOCKS;
 
@@ -213,7 +229,7 @@ export async function importSampleWatchlist(sampleWatchlist) {
   MARKETS.forEach((market) => {
     (sampleWatchlist[market] || []).forEach((stock) => {
       const item = prepareStockRecord(stock);
-      const exists = nextWatchlist[market].some((entry) => entry.id === item.id);
+      const exists = nextWatchlist[market].some((entry) => entry.id === item.id || entry.symbol === item.symbol);
       const limitReached = market === "us" &&
         nextWatchlist.us.length >= MAX_US_WATCHLIST_STOCKS;
       if (!exists && !limitReached) {

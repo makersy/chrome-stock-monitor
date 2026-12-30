@@ -1,5 +1,6 @@
 import { MARKET_META, MARKETS, MARKET_INDICES, STORAGE_KEYS } from "./config.js";
 import { getMarketSession, formatAge } from "./market-session.js";
+import { isLongbridgeSnapshotStale } from "./longbridge-status.js";
 import { initI18n, t, getLang, setLang } from "./i18n.js";
 import { searchMarketSuggestions, shouldUseRemoteSearch } from "./data/search-provider.js";
 import {
@@ -760,7 +761,7 @@ function renderExtendedPrice(stockId, session, snapshot) {
   const quote = snapshot?.quotes[stockId];
   const label = t(`longbridge.session.${session.state}`);
   if (!quote) {
-    const status = snapshot?.error ? "missing" : snapshot?.receivedAt ? "noTrade" : "waiting";
+    const status = snapshot?.statuses?.[stockId] ?? (snapshot?.error ? "missing" : "waiting");
     return `<span class="sl-ext-placeholder">${label} · ${t(`longbridge.${status}`)}</span>`;
   }
   const time = usTradeClock.format(quote.timestamp);
@@ -1134,12 +1135,17 @@ function patchLongbridgeNotice(session) {
     if (snapshot?.error) {
       message = snapshot.error === "permission" ? "noticePermission" : "noticeUnavailable";
       tone = "warning";
+    } else if (snapshot?.hasUnmatched) {
+      message = "noticeUnmatched";
+      tone = "warning";
     } else if (!state.settings.autoRefresh) {
       message = "noticePaused";
     } else if (!snapshot?.receivedAt) {
       message = "noticeWaiting";
-    } else if (Date.now() - snapshot.receivedAt >
-      Math.max(15000, normalizeRefreshIntervalSeconds(state.settings.refreshIntervalSeconds) * 2500)) {
+    } else if (isLongbridgeSnapshotStale(
+      snapshot,
+      normalizeRefreshIntervalSeconds(state.settings.refreshIntervalSeconds)
+    )) {
       message = "noticeStale";
       tone = "warning";
     } else {

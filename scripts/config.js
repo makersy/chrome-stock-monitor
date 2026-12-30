@@ -1,6 +1,7 @@
 export const MARKETS = ["a", "hk", "us"];
 
 export const MAX_US_WATCHLIST_STOCKS = 500;
+export const LONG_BRIDGE_MIN_REFRESH_INTERVAL_SECONDS = 30;
 
 export const MARKET_META = {
   a: {
