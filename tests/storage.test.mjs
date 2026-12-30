@@ -1,7 +1,35 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { upsertWatchlistStock } from "../scripts/storage.js";
+import { normalizeWatchlist, upsertWatchlistStock } from "../scripts/storage.js";
+import { createManualCandidate } from "../scripts/data/stocks-data.js";
+import { parseSuggestionResponse } from "../scripts/data/search-provider.js";
 import { MAX_US_WATCHLIST_STOCKS } from "../scripts/config.js";
+
+test("migrates legacy Tencent codes without changing identity, order, alerts or share class", () => {
+  const alerts = { changeThreshold: "5", priceTarget: "140", priceDirection: "gte" };
+  const watchlist = normalizeWatchlist({ us: [
+    { market: "us", id: "us:usNVDA", symbol: "usNVDA", code: "NVDA.OQ", isPinned: true, alerts },
+    { market: "us", id: "us:usBRK.B.N", symbol: "usBRK.B.N", code: "BRK.B.N" },
+    { market: "us", symbol: "usJPM", code: "JPM.N", longbridgeSymbol: "JPM.US" },
+    { market: "us", symbol: "usAAPL", code: "AAPL.OQ", longbridgeSymbol: "AAPL.OQ.US" }
+  ] });
+  assert.deepEqual(watchlist.us.map(({ id, code, symbol, longbridgeSymbol }) => [id, code, symbol, longbridgeSymbol]), [
+    ["us:usNVDA", "NVDA", "usNVDA", undefined],
+    ["us:usBRK.B.N", "BRK.B", "usBRK.B", undefined],
+    ["us:usJPM", "JPM", "usJPM", "JPM.US"],
+    ["us:usAAPL", "AAPL", "usAAPL", undefined]
+  ]);
+  assert.equal(watchlist.us[0].isPinned, true);
+  assert.deepEqual(watchlist.us[0].alerts, alerts);
+  assert.deepEqual(normalizeWatchlist(watchlist), watchlist);
+});
+
+test("manual entry and search agree without collapsing BRK.A and BRK.B", () => {
+  const matches = parseSuggestionResponse('v_hint="us~brk.a.n~A~a~GP^us~brk.b.n~B~b~GP"', "us");
+  assert.deepEqual(matches.map((item) => item.symbol), ["usBRK.A", "usBRK.B"]);
+  assert.equal(createManualCandidate("us", "brk.b.us").symbol, "usBRK.B");
+  assert.equal(createManualCandidate("us", "nvda.oq").code, "NVDA");
+});
 
 test("limits the US watchlist to the Longbridge batch size without rejecting existing stocks", async (t) => {
   const local = {

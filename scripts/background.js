@@ -290,10 +290,9 @@ async function refreshQuotesInternal(reason = "manual") {
   const skipUs = state.watchlist.us.length > 0 &&
     longbridgeConnection?.status === "connected" && usSession?.state !== "regular";
   const result = await fetchQuotesForWatchlist(state.watchlist, { skipUs });
-  await refreshLongbridgeQuotes(state.watchlist.us).catch(() => {});
-  const hasWatchlistUpdates = Object.keys(result.watchlistUpdates || {}).length > 0;
+  const hasWatchlistUpdates = Object.keys(result.watchlistUpdates).length > 0;
   const nextWatchlist = hasWatchlistUpdates
-    ? applyWatchlistUpdates(state.watchlist, result.watchlistUpdates)
+    ? applyWatchlistUpdates((await chrome.storage.local.get("watchlist")).watchlist, result.watchlistUpdates)
     : state.watchlist;
   const nextIds = collectWatchlistIds(nextWatchlist);
   const nextQuotes = pruneObjectByIds(state.quotes, nextIds);
@@ -328,13 +327,16 @@ async function refreshQuotesInternal(reason = "manual") {
   }
 
   await chrome.storage.local.set(payload);
-
   await setBadge(activeCount, state.settings.alertsEnabled);
+  if (longbridgeConnection?.status === "connected" && nextWatchlist.us.length) {
+    await refreshLongbridgeQuotes();
+  }
   return { ok: true, reason };
 }
 
 function refreshQuotes(reason = "manual") {
   if (refreshInFlight) {
+    if (reason === "add-stock") return refreshInFlight.then(() => refreshQuotes(reason));
     return refreshInFlight;
   }
 
@@ -376,10 +378,7 @@ chrome.storage.onChanged.addListener((changes, areaName) => {
   }
 
   if (changes.longbridgeConnection?.newValue?.status === "connected") {
-    void (async () => {
-      const state = await getStorageState();
-      await refreshLongbridgeQuotes(state.watchlist.us);
-    })().catch(() => {});
+    void refreshLongbridgeQuotes({ retryUnmatched: true });
   }
 
   if (changes.settings || changes.watchlist || changes.quotes || changes.alertState) {
@@ -404,8 +403,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   }
 
   if (message?.type === "REFRESH_LONGBRIDGE") {
-    getStorageState()
-      .then((state) => refreshLongbridgeQuotes(state.watchlist.us))
+    refreshLongbridgeQuotes({ retryUnmatched: true })
       .then(() => sendResponse({ ok: true }), () => sendResponse({ ok: false }));
     return true;
   }
